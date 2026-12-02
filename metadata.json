@@ -1,0 +1,6 @@
+{
+  "name": "Bumi Niskala",
+  "description": "Kampanye hidup minim sampah (Zero Waste Lifestyle), edukasi keberlanjutan, inspirasi pemanfaatan barang bekas (upcycling), produk ramah lingkungan, dan konsultasi AI Zero Waste.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
