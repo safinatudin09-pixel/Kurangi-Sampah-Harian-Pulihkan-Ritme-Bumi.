@@ -137,6 +137,7 @@ async function startServer() {
           Accept: 'application/json, text/plain;q=0.9',
         },
         body: JSON.stringify({
+          action: 'sendMessage',
           chatInput: latestUserMessage,
           message: latestUserMessage,
           input: latestUserMessage,

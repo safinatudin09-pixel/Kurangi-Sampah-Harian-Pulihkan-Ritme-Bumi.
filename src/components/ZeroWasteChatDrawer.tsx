@@ -21,14 +21,21 @@ const WELCOME_MESSAGE: ChatMessage = {
   text: 'Halo! Saya Niskala, konsultan AI Zero Waste Lifestyle. Tanyakan cara mengurangi sampah harian, pengolahan kompos dapur, pengganti produk plastik, atau ide upcycling dari barang bekas yang ada di rumahmu.',
 };
 
-function renderInlineBold(text: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+function renderInlineFormatting(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <strong key={idx} className="font-semibold text-[#132018]">
           {part.slice(2, -2)}
         </strong>
+      );
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return (
+        <em key={idx} className="italic">
+          {part.slice(1, -1)}
+        </em>
       );
     }
     return <span key={idx}>{part}</span>;
@@ -45,13 +52,26 @@ function FormattedReply({ text }: { text: string }) {
           return <div key={index} className="h-1" />;
         }
 
+        if (/^-{3,}$/.test(line) || /^\*{3,}$/.test(line)) {
+          return <hr key={index} className="my-2 border-[#DCE4DC]" />;
+        }
+
+        const headingMatch = line.match(/^#{1,3}\s+(.*)$/);
+        if (headingMatch) {
+          return (
+            <p key={index} className="font-semibold text-[#132018] pt-1">
+              {renderInlineFormatting(headingMatch[1])}
+            </p>
+          );
+        }
+
         if (line.startsWith('- ') || line.startsWith('* ')) {
           return (
             <div key={index} className="flex items-start gap-2">
               <span className="text-[#165B3D] font-semibold shrink-0" aria-hidden="true">
                 –
               </span>
-              <span>{renderInlineBold(line.slice(2))}</span>
+              <span>{renderInlineFormatting(line.slice(2))}</span>
             </div>
           );
         }
@@ -63,12 +83,12 @@ function FormattedReply({ text }: { text: string }) {
               <span className="font-mono-tabular text-xs font-medium text-[#165B3D] pt-0.5 shrink-0">
                 {numberedMatch[1]}
               </span>
-              <span>{renderInlineBold(numberedMatch[2])}</span>
+              <span>{renderInlineFormatting(numberedMatch[2])}</span>
             </div>
           );
         }
 
-        return <p key={index}>{renderInlineBold(line)}</p>;
+        return <p key={index}>{renderInlineFormatting(line)}</p>;
       })}
     </div>
   );
