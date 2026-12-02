@@ -74,6 +74,13 @@ function FormattedReply({ text }: { text: string }) {
   );
 }
 
+function createSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `bn-${crypto.randomUUID()}`;
+  }
+  return `bn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export function ZeroWasteChatDrawer({
   isOpen,
   onClose,
@@ -81,6 +88,7 @@ export function ZeroWasteChatDrawer({
   onConsumePendingPrompt,
 }: ZeroWasteChatDrawerProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
+  const [sessionId, setSessionId] = useState<string>(() => createSessionId());
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -113,7 +121,11 @@ export function ZeroWasteChatDrawer({
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: apiMessages }),
+        body: JSON.stringify({
+          sessionId,
+          message: trimmed,
+          messages: apiMessages,
+        }),
       });
 
       const data = (await response.json()) as { reply?: string; error?: string };
@@ -186,6 +198,7 @@ export function ZeroWasteChatDrawer({
 
   const handleReset = () => {
     setMessages([WELCOME_MESSAGE]);
+    setSessionId(createSessionId());
     setErrorMessage(null);
     setInput('');
   };

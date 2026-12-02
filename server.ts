@@ -3,7 +3,6 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,14 +10,8 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const ZERO_WASTE_SYSTEM_INSTRUCTION = `Kamu adalah Niskala, konsultan AI spesialis Zero Waste Lifestyle, keberlanjutan rumah tangga, dan upcycling barang bekas untuk kampanye Bumi Niskala di Indonesia.
-
-Gaya komunikasi:
-- Gunakan Bahasa Indonesia yang hangat, lugas, praktis, dan tidak menggurui.
-- Berikan saran konkret yang relevan dengan keseharian di Indonesia (pasar tradisional, warung isi ulang, bank sampah, komposter takakura, eco-enzyme, limbah dapur tropis, iklim lembap).
-- Strukturkan jawaban secara ringkas: maksimal 3-5 poin atau langkah yang langsung bisa dipraktikkan hari ini, disertai estimasi biaya hemat atau dampak pengurangan sampah bila relevan.
-- Bila pengguna menanyakan barang bekas tertentu, tawarkan 2-3 ide upcycling kreatif beserta alat sederhana yang dibutuhkan.
-- Hindari basa-basi berlebihan dan hindari jargon kosong. Fokus pada aksi nyata yang realistis bagi pemula maupun praktisi.`;
+const DEFAULT_N8N_WEBHOOK_URL =
+  'https://automation-n8n.97gs1b.easypanel.host/webhook/432b3a6e-5ea4-43e9-9bd4-1c91e9fb7629';
 
 interface ChatMessageInput {
   role: 'user' | 'model';
@@ -27,19 +20,62 @@ interface ChatMessageInput {
 
 const pledgedEmails = new Set<string>();
 
-function createGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+function getWebhookUrl(): string {
+  const configured = process.env.N8N_WEBHOOK_URL?.trim();
+  if (configured && configured.startsWith('http')) {
+    return configured;
+  }
+  return DEFAULT_N8N_WEBHOOK_URL;
+}
+
+function extractWebhookReply(payload: unknown, depth = 0): string | null {
+  if (depth > 4 || payload === null || payload === undefined) {
     return null;
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+
+  if (typeof payload === 'string') {
+    const trimmed = payload.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+
+  if (Array.isArray(payload)) {
+    for (const item of payload) {
+      const found = extractWebhookReply(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  if (typeof payload === 'object') {
+    const record = payload as Record<string, unknown>;
+    const candidateKeys = [
+      'output',
+      'reply',
+      'response',
+      'text',
+      'answer',
+      'content',
+      'message',
+      'result',
+    ];
+
+    for (const key of candidateKeys) {
+      if (key in record) {
+        const found = extractWebhookReply(record[key], depth + 1);
+        if (found) return found;
+      }
+    }
+
+    const wrapperKeys = ['data', 'json', 'body'];
+    for (const key of wrapperKeys) {
+      if (key in record) {
+        const found = extractWebhookReply(record[key], depth + 1);
+        if (found) return found;
+      }
+    }
+  }
+
+  return null;
 }
 
 async function startServer() {
@@ -52,87 +88,128 @@ async function startServer() {
 
   app.post('/api/chat', async (req: Request, res: Response) => {
     try {
-      const body = req.body as { messages?: unknown };
-      if (!Array.isArray(body?.messages) || body.messages.length === 0) {
+      const body = req.body as {
+        messages?: unknown;
+        message?: unknown;
+        sessionId?: unknown;
+      };
+
+      const sanitizedMessages: ChatMessageInput[] = Array.isArray(body?.messages)
+        ? body.messages
+            .slice(-14)
+            .filter((item): item is ChatMessageInput => {
+              return (
+                typeof item === 'object' &&
+                item !== null &&
+                'role' in item &&
+                'text' in item &&
+                (item.role === 'user' || item.role === 'model') &&
+                typeof item.text === 'string' &&
+                item.text.trim().length > 0
+              );
+            })
+            .map((item) => ({
+              role: item.role,
+              text: item.text.trim().slice(0, 2000),
+            }))
+        : [];
+
+      const latestUserMessage =
+        (typeof body?.message === 'string' && body.message.trim().slice(0, 2000)) ||
+        [...sanitizedMessages].reverse().find((m) => m.role === 'user')?.text ||
+        '';
+
+      if (!latestUserMessage) {
         res.status(400).json({ error: 'Pesan konsultasi tidak boleh kosong.' });
         return;
       }
 
-      const sanitizedMessages: ChatMessageInput[] = body.messages
-        .slice(-14)
-        .filter((item): item is ChatMessageInput => {
-          return (
-            typeof item === 'object' &&
-            item !== null &&
-            ('role' in item) &&
-            ('text' in item) &&
-            (item.role === 'user' || item.role === 'model') &&
-            typeof item.text === 'string' &&
-            item.text.trim().length > 0
-          );
-        })
-        .map((item) => ({
-          role: item.role,
-          text: item.text.trim().slice(0, 2000),
-        }));
+      const sessionId =
+        typeof body?.sessionId === 'string' && body.sessionId.trim().length > 0
+          ? body.sessionId.trim().slice(0, 100)
+          : `bn-${Date.now()}`;
 
-      if (sanitizedMessages.length === 0) {
-        res.status(400).json({ error: 'Format pesan tidak valid.' });
-        return;
+      const webhookUrl = getWebhookUrl();
+      const upstreamResponse = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/plain;q=0.9',
+        },
+        body: JSON.stringify({
+          chatInput: latestUserMessage,
+          message: latestUserMessage,
+          input: latestUserMessage,
+          prompt: latestUserMessage,
+          sessionId,
+          history: sanitizedMessages,
+        }),
+        signal: AbortSignal.timeout(45000),
+      });
+
+      const rawText = await upstreamResponse.text();
+      let parsedBody: unknown = null;
+      if (rawText.trim().length > 0) {
+        try {
+          parsedBody = JSON.parse(rawText);
+        } catch {
+          parsedBody = rawText;
+        }
       }
 
-      const ai = createGeminiClient();
-      if (!ai) {
-        res.status(503).json({
-          error:
-            'Kunci API layanan AI belum terkonfigurasi. Silakan periksa pengaturan API key di panel Settings > Secrets.',
+      if (!upstreamResponse.ok) {
+        const upstreamError =
+          typeof parsedBody === 'object' &&
+          parsedBody !== null &&
+          'message' in parsedBody &&
+          typeof (parsedBody as { message: unknown }).message === 'string'
+            ? (parsedBody as { message: string }).message
+            : rawText.slice(0, 300);
+
+        console.error(
+          `[api/chat] n8n webhook error (${upstreamResponse.status}):`,
+          upstreamError
+        );
+
+        if (
+          upstreamResponse.status === 404 &&
+          upstreamError.toLowerCase().includes('not registered')
+        ) {
+          res.status(502).json({
+            error:
+              'Webhook n8n belum aktif (404). Pastikan workflow di n8n sudah diaktifkan (toggle Active) untuk URL produksi.',
+          });
+          return;
+        }
+
+        res.status(upstreamResponse.status >= 500 ? 502 : upstreamResponse.status).json({
+          error: `Layanan chatbot n8n mengembalikan status ${upstreamResponse.status}. Pastikan workflow dan node Respond to Webhook sudah dikonfigurasi.`,
         });
         return;
       }
 
-      const contents = sanitizedMessages.map((msg) => ({
-        role: msg.role,
-        parts: [{ text: msg.text }],
-      }));
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents,
-        config: {
-          systemInstruction: ZERO_WASTE_SYSTEM_INSTRUCTION,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
-        },
-      });
-
-      const replyText = response.text?.trim();
+      const replyText = extractWebhookReply(parsedBody);
       if (!replyText) {
         res.status(502).json({
-          error: 'Asisten AI belum menghasilkan jawaban. Silakan coba kirim pertanyaan kembali.',
+          error:
+            'Webhook n8n merespons tanpa isi teks. Pastikan node Respond to Webhook mengembalikan field seperti "output", "reply", "text", atau "message".',
         });
         return;
       }
 
       res.json({ reply: replyText });
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Terjadi kesalahan pada layanan AI.';
-      const status =
-        message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
-          ? 429
-          : message.includes('403') || message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID')
-            ? 403
-            : 500;
+      const isTimeout =
+        error instanceof Error &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError');
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      console.error('[api/chat] Request failed:', message);
 
-      const userMessage =
-        status === 429
-          ? 'Batas kuota konsultasi AI sementara tercapai. Mohon tunggu sebentar atau periksa paket kunci API di Settings > Secrets.'
-          : status === 403
-            ? 'Kunci API tidak memiliki izin yang sesuai. Silakan periksa kembali di panel Settings > Secrets.'
-            : 'Gagal terhubung ke konsultan AI saat ini. Silakan coba beberapa saat lagi.';
-
-      console.error('[api/chat] Error:', message);
-      res.status(status).json({ error: userMessage });
+      res.status(isTimeout ? 504 : 502).json({
+        error: isTimeout
+          ? 'Permintaan ke webhook n8n melewati batas waktu. Silakan coba kirim ulang pesan.'
+          : 'Gagal terhubung ke server webhook n8n. Periksa apakah endpoint dapat diakses.',
+      });
     }
   });
 
